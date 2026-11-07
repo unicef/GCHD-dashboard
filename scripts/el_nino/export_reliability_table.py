@@ -533,6 +533,46 @@ def fetch_rows(period, thr_rain, thr_compound):
             have_t2m)
 
 
+OUTSIDE_REGIONS = "Outside UNICEF regions"
+ALL_REGIONS = "All UNICEF regions"
+GLOBAL = "Global"
+
+
+def aggregate_regions(rows):
+    """Sum the per-country counts by UNICEF region, then the three totals.
+
+    Only the population bands are aggregated: the correlations and anomalies
+    are area means over each country's signal area and do not add up.
+    """
+    keys = list(sum_band_names())
+
+    def total(label, members):
+        out = {"region": label, "n_countries": len(members)}
+        for k in keys:
+            out[k] = sum(r.get(k) or 0.0 for r in members)
+        return out
+
+    by_region = {}
+    for r in rows:
+        by_region.setdefault(r.get("region") or "", []).append(r)
+    inside = [r for reg, rs in by_region.items() if reg for r in rs]
+
+    agg = [total(reg, by_region[reg]) for reg in sorted(by_region) if reg]
+    agg.append(total(ALL_REGIONS, inside))
+    agg.append(total(OUTSIDE_REGIONS, by_region.get("", [])))
+    agg.append(total(GLOBAL, rows))
+
+    tot = {a["region"]: a for a in agg}
+    for k in keys:
+        g = tot[GLOBAL][k]
+        d = tot[ALL_REGIONS][k] + tot[OUTSIDE_REGIONS][k] - g
+        if g and abs(d) / g > 1e-9:
+            sys.exit(f"ERROR: region totals do not reconcile for {k}: "
+                     f"{tot[ALL_REGIONS][k]:,.0f} + "
+                     f"{tot[OUTSIDE_REGIONS][k]:,.0f} != {g:,.0f}")
+    return agg
+
+
 def write_xlsx(rows, path, period, thr_rain, thr_compound):
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
@@ -694,6 +734,154 @@ def write_xlsx(rows, path, period, thr_rain, thr_compound):
 
     _write_method_sheet(wb, period, thr_rain, thr_compound, len(rows))
     _write_classes_sheet(wb)
+    wb.save(path)
+
+
+def write_regions_xlsx(agg, path, period, thr_rain, thr_compound):
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Regions"
+    pcfg = PERIOD_MAP.get(period, {})
+
+    lead = ["UNICEF region", "Countries",
+            "Total children", "Total boys", "Total girls"]
+    per_sig = ["Children", "Boys", "Girls", "% of children",
+               "Children (ENSO area)", "Boys (ENSO)", "Girls (ENSO)",
+               "% attributable", "Threshold %"]
+
+    top = list(lead) + [""] * (len(SIGNALS) * len(per_sig))
+    sub = [""] * len(lead)
+    col = len(lead) + 1
+    for sig in SIGNALS:
+        top[col - 1] = sig["label"]
+        sub += list(per_sig)
+        col += len(per_sig)
+
+    ws.append([
+        f"{pcfg.get('label', period)} — ECMWF SEAS5 issued {INIT_LABEL}. "
+        f"WARNING: rainfall signals are read at {thr_rain}% and combined "
+        f"signals at {thr_compound}%. These blocks are NOT comparable and "
+        f"must not be summed together — see the Notes sheet."])
+    ws.append([])
+    ws.append(top)
+    ws.append(sub)
+    HDR_TOP, HDR_SUB = 3, 4
+    warn = ws.cell(1, 1)
+    warn.font = Font(bold=True, color="9C0006")
+    warn.alignment = Alignment(wrap_text=True, vertical="center")
+    ws.merge_cells(start_row=1, start_column=1,
+                   end_row=1, end_column=min(len(top), 16))
+    ws.row_dimensions[1].height = 46
+
+    bold = Font(bold=True)
+    for c in range(1, len(top) + 1):
+        ws.cell(HDR_TOP, c).font = bold
+        ws.cell(HDR_SUB, c).font = bold
+        ws.cell(HDR_SUB, c).alignment = Alignment(
+            horizontal="center", wrap_text=True, vertical="bottom")
+    col = len(lead) + 1
+    for sig in SIGNALS:
+        ws.merge_cells(start_row=HDR_TOP, start_column=col,
+                       end_row=HDR_TOP, end_column=col + len(per_sig) - 1)
+        ws.cell(HDR_TOP, col).alignment = Alignment(horizontal="center")
+        col += len(per_sig)
+
+    totals = {ALL_REGIONS, OUTSIDE_REGIONS, GLOBAL}
+    shade = PatternFill("solid", fgColor="EDEDED")
+    for a in agg:
+        iv = lambda key, _a=a: int(round(_a.get(key, 0) or 0))
+        tot = iv("total_children")
+        line = [a["region"], a["n_countries"], tot,
+                iv("total_children_m"), iv("total_children_f")]
+        for sig in SIGNALS:
+            n = sig["name"]
+            kids = iv(f"{n}_children")
+            kids_e = iv(f"{n}_children_enso")
+            line += [
+                kids, iv(f"{n}_children_m"), iv(f"{n}_children_f"),
+                round(100 * kids / tot, 1) if tot else None,
+                kids_e, iv(f"{n}_children_enso_m"),
+                iv(f"{n}_children_enso_f"),
+                round(100 * kids_e / kids, 1) if kids else None,
+                threshold_for(sig, thr_rain, thr_compound),
+            ]
+        ws.append(line)
+        if a["region"] in totals:
+            for c in range(1, len(top) + 1):
+                ws.cell(ws.max_row, c).font = bold
+                ws.cell(ws.max_row, c).fill = shade
+
+    for c in range(2, len(top) + 1):
+        letter = get_column_letter(c)
+        head = ws.cell(HDR_SUB, c).value or ""
+        for cell in ws[letter][HDR_SUB:]:
+            if head.startswith("%"):
+                cell.number_format = '0.0"%"'
+            elif head.startswith("Threshold"):
+                cell.number_format = '0"%"'
+            else:
+                cell.number_format = "#,##0"
+    ws.column_dimensions["A"].width = 34
+    ws.column_dimensions["B"].width = 10
+    for c in range(3, len(top) + 1):
+        ws.column_dimensions[get_column_letter(c)].width = 13
+    ws.freeze_panes = ws.cell(HDR_SUB + 1, len(lead) + 1).coordinate
+    ws.row_dimensions[HDR_SUB].height = 30
+
+    notes = wb.create_sheet("Notes")
+    for line in [
+        ["Regional totals — child exposure under the ECMWF SEAS5 seasonal "
+         "outlook"],
+        [],
+        ["Period", pcfg.get("label", period)],
+        ["Forecast", f"ECMWF SEAS5 system {SYSTEM}, initialised {INIT_LABEL}"],
+        ["Threshold", f"{thr_rain}% rainfall signals / {thr_compound}% "
+                      f"combined (rainfall + temperature) signals"],
+        [],
+        ["ROWS"],
+        ["UNICEF region", "Sum of the adm0 units assigned to that UNICEF "
+                          "region in the companion workbook."],
+        [ALL_REGIONS, "Sum of the seven UNICEF regions."],
+        [OUTSIDE_REGIONS, "Sum of the adm0 units with no UNICEF region "
+                          "(mostly high-income countries and territories)."],
+        [GLOBAL, f"All adm0 units. Always equals '{ALL_REGIONS}' + "
+                 f"'{OUTSIDE_REGIONS}' — the script checks this on every run."],
+        [],
+        ["COLUMNS"],
+        ["% of children", "Children under the signal as a share of the row's "
+                          "total children."],
+        ["% attributable", "ENSO-area children as a share of children under "
+                           "the signal — see the Method sheet of the "
+                           "companion workbook."],
+        ["", "Every count is a plain sum of the per-country figures, so the "
+             "two workbooks reconcile exactly."],
+        [],
+        ["NOT INCLUDED"],
+        ["", "Correlation (r) and anomaly are averages over each country's "
+             "signal area. They do not add up across"],
+        ["", "countries, so they are not aggregated here; read them per "
+             "country in the companion workbook."],
+        [],
+        ["DO NOT SUM ACROSS SIGNALS"],
+        ["", "'Either signal' already counts each child once. The blocks "
+             "overlap (a hot-and-dry child is also"],
+        ["", "under 'Drier' when both clear their thresholds), and rainfall "
+             "and combined blocks use different thresholds."],
+        [],
+        ["Generated", dt.datetime.utcnow().isoformat(timespec="seconds") + "Z"],
+    ]:
+        notes.append(line)
+    notes.column_dimensions["A"].width = 26
+    notes.column_dimensions["B"].width = 104
+    notes["A1"].font = Font(bold=True, size=13)
+    for row in notes.iter_rows(min_row=2):
+        c = row[0]
+        if c.value and isinstance(c.value, str) and c.value.isupper():
+            c.font = bold
     wb.save(path)
 
 
@@ -1119,6 +1307,11 @@ def main():
     write_xlsx(rows, out, args.period, args.threshold,
                args.threshold_compound)
     print(f"\nWrote {out}")
+
+    regions_out = out.with_name(f"{out.stem}_regions{out.suffix}")
+    write_regions_xlsx(aggregate_regions(rows), regions_out, args.period,
+                       args.threshold, args.threshold_compound)
+    print(f"Wrote {regions_out}")
 
     scored = [r for r in rows if r.get("dry_bss") is not None
               and r.get("dry_children", 0) > 0]
