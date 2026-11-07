@@ -30,6 +30,12 @@ From the repo root, `PY = scripts/el_nino/.venv/Scripts/python`, once the new is
 4. **Confirm everything landed.** geeup's "Upload complete" means *submitted*, not ingested.
    List `el_nino/202611/*` and `el_nino/enso_mask/`, or look for FAILED tasks.
 5. **Go live**: append `"202611"` to `ISSUES` in `app/elnino_config.py` and restart the app.
+6. **Country and regional workbooks**, one folder per season under `data/output/`
+   (app venv, which has `openpyxl`):
+   `.venv/Scripts/python scripts/el_nino/export_reliability_table.py --init 202611 --out scripts/el_nino/data/output/DJF_2026-27/elnino_exposure_rain_temp_202611_window_L2_L4_70pct.xlsx`
+   writes the country workbook plus `…_regions.xlsx`. Then rebuild the trend workbook
+   `data/output/elnino_trend_summary.xlsx` from every season folder:
+   `.venv/Scripts/python scripts/el_nino/build_trend_summary.py`
 
 Nothing else needs touching. Ended months and seasons leave the period selector on their
 own. Keep an issue in `ISSUES` as long as its season should stay visible.
