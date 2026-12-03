@@ -73,9 +73,9 @@ PAGE_LIMIT = 200000
 # Measured against the live API with Madagascar's region ids:
 #     4000 ids ~= 40 kB URL -> HTTP 200
 #     5000 ids ~= 50 kB URL -> HTTP 400
-# 2000 ids is ~20 kB — about half the largest size that works, leaving room for
-# longer filters without landing near the cliff.
-REGION_BATCH = 2000
+# By Nov 2026 the server answered 2000-id batches with HTTP 431 for countries with
+# large (6-digit) region ids, so batches are now 500.
+REGION_BATCH = 500
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REGION_CACHE = os.path.join(_HERE, "mwater_countries.json")

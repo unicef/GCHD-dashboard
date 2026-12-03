@@ -174,6 +174,26 @@ def asset_stem(iso3, source, layer):
     return f"{iso3.lower()}_{source}_{layer}"
 
 
+# GEE destinations. The app lists GEE_RESTRICTED_FOLDER only on instances
+# started with GCHD_RESTRICTED_DATA=1 (UNICEF-authenticated ones).
+GEE_FOLDER = "projects/unicef-ccri/assets/infrastructure"
+GEE_RESTRICTED_FOLDER = "projects/unicef-ccri/assets/infrastructure_restricted"
+
+# Datasets cleared for UNICEF staff only — the single registry. A stem listed
+# here uploads to the restricted folder and is kept out of public exports.
+RESTRICTED_STEMS = {
+    "tjk_co_schools",   # KoBo school survey 2023, not yet published by Giga
+}
+
+
+def is_restricted(stem):
+    return stem in RESTRICTED_STEMS
+
+
+def gee_folder_for(stem):
+    return GEE_RESTRICTED_FOLDER if is_restricted(stem) else GEE_FOLDER
+
+
 def iter_countries(iso3s):
     """Yield (iso3_lower, adm0_name), validating each code once up front."""
     countries = adm0_countries()

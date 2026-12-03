@@ -119,6 +119,11 @@ cleaner.
    cleanly and is then invisible in the dashboard.
 4. The Infra tab discovers new assets on a 10-minute TTL — no redeploy needed.
 
+If the office says the data is **for UNICEF staff only**, add the stem to
+`_common.RESTRICTED_STEMS` before step 3. It then uploads to
+`infrastructure_restricted/` and appears only on instances run with
+`GCHD_RESTRICTED_DATA=1` (see `scripts/README.md`, "Restricted datasets").
+
 The `co` source is registered in `prep_infra.SOURCES`, has three `JOBS` entries
 (one per layer), and is labelled "Country Office" in `gee_core._SOURCE_LABELS`.
 A test asserts every source has a label.

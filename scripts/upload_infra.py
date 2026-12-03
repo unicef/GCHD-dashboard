@@ -36,10 +36,9 @@ import shutil
 import subprocess
 import sys
 
-from _common import HERE, DATA_ROOT, load_env, out_dir
+from _common import (HERE, DATA_ROOT, GEE_FOLDER, GEE_RESTRICTED_FOLDER,
+                     gee_folder_for, load_env, out_dir)
 from prep_infra import SOURCES, LAYERS
-
-GEE_FOLDER = "projects/unicef-ccri/assets/infrastructure"
 
 # The contract the app's discovery relies on: {iso3}_{source}_{layer}.
 STEM_RE = re.compile(
@@ -80,38 +79,58 @@ def stage(files, staging):
     return staging
 
 
+def _init_ee():
+    import ee
+    key = os.path.join(HERE, "..", "app", "credentials", "service_account.json")
+    with open(key) as fh:
+        info = json.load(fh)
+    ee.Initialize(
+        credentials=ee.ServiceAccountCredentials(email=info["client_email"],
+                                                 key_file=key),
+        project="unicef-ccri")
+    return ee
+
+
 def existing_assets():
-    """Asset ids already in the GEE infrastructure folder (for the report)."""
+    """Asset ids already in GEE, as {stem: folder} (both infra folders)."""
+    out = {}
     try:
-        import ee
-        key = os.path.join(HERE, "..", "app", "credentials", "service_account.json")
-        with open(key) as fh:
-            info = json.load(fh)
-        ee.Initialize(
-            credentials=ee.ServiceAccountCredentials(email=info["client_email"],
-                                                     key_file=key),
-            project="unicef-ccri")
-        out, token = set(), None
-        while True:
-            req = {"parent": GEE_FOLDER}
-            if token:
-                req["pageToken"] = token
-            res = ee.data.listAssets(req)
-            for a in res.get("assets", []):
-                out.add(a["id"].split("/")[-1])
-            token = res.get("nextPageToken")
-            if not token:
-                return out
+        ee = _init_ee()
     except Exception as e:
-        print(f"  (could not list existing assets: {e})")
-        return set()
+        print(f"  (could not initialise Earth Engine: {e})")
+        return out
+    for folder in (GEE_FOLDER, GEE_RESTRICTED_FOLDER):
+        token = None
+        try:
+            while True:
+                req = {"parent": folder}
+                if token:
+                    req["pageToken"] = token
+                res = ee.data.listAssets(req)
+                for a in res.get("assets", []):
+                    out[a["id"].split("/")[-1]] = folder
+                token = res.get("nextPageToken")
+                if not token:
+                    break
+        except Exception as e:
+            print(f"  (could not list {folder}: {e})")
+    return out
 
 
-def run_geeup(staging, user, overwrite, dry_run, workers=1):
+def ensure_folder(folder):
+    ee = _init_ee()
+    try:
+        ee.data.getAsset(folder)
+    except ee.EEException:
+        ee.data.createAsset({"type": "FOLDER"}, folder)
+        print(f"Created GEE folder {folder}")
+
+
+def run_geeup(staging, dest, user, overwrite, dry_run, workers=1):
     cmd = [
         "geeup", "tabup",
         "--source", staging,
-        "--dest", GEE_FOLDER,
+        "--dest", dest,
         "--x", "longitude", "--y", "latitude",
     ]
     if user:
@@ -210,11 +229,21 @@ def main():
                   "in GEE.")
             return
 
-    print(f"{len(files)} asset(s) to upload into {GEE_FOLDER}:")
+    print(f"{len(files)} asset(s) to upload:")
     for stem, path in files:
         mb = os.path.getsize(path) / 1e6
         mark = "OVERWRITE" if stem in present else "new"
-        print(f"    {stem:46s} {mb:7.1f} MB   [{mark}]")
+        print(f"    {gee_folder_for(stem)}/{stem:40s} {mb:7.1f} MB   [{mark}]")
+
+    # A stem moved between folders would leave a stale copy in the old one —
+    # possibly a restricted dataset still sitting in the public folder.
+    moved = [s for s, _ in files if s in present and present[s] != gee_folder_for(s)]
+    if moved:
+        print("\nERROR: these assets exist in the OTHER infra folder; delete "
+              "that copy first:")
+        for s in moved:
+            print(f"    {present[s]}/{s}")
+        sys.exit(1)
 
     clashes = [s for s, _ in files if s in present]
     if clashes and not args.overwrite and not args.dry_run:
@@ -223,17 +252,23 @@ def main():
               "the new ones.")
         sys.exit(1)
 
-    staging = stage(files, args.staging)
-    print(f"\nStaged {len(files)} file(s) in {staging}")
-
-    rc = run_geeup(staging, args.user, args.overwrite, args.dry_run, args.workers)
-    if rc != 0:
-        sys.exit(f"geeup exited with status {rc}")
+    by_folder = {}
+    for stem, path in files:
+        by_folder.setdefault(gee_folder_for(stem), []).append((stem, path))
+    for dest, group in by_folder.items():
+        if dest != GEE_FOLDER and not args.dry_run:
+            ensure_folder(dest)
+        staging = stage(group, args.staging)
+        print(f"\nStaged {len(group)} file(s) in {staging} -> {dest}")
+        rc = run_geeup(staging, dest, args.user, args.overwrite, args.dry_run,
+                       args.workers)
+        if rc != 0:
+            sys.exit(f"geeup exited with status {rc}")
 
     if not args.dry_run:
         print("\nVerifying against the GEE folder ...")
         now = existing_assets()
-        missing = [s for s, _ in files if s not in now]
+        missing = [s for s, _ in files if now.get(s) != gee_folder_for(s)]
         print(f"  {len(files) - len(missing)}/{len(files)} asset(s) present")
         if missing:
             print("  NOT found (ingestion may still be running — re-check in a "

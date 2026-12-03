@@ -327,6 +327,130 @@ class TestGeeCsvSafety(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# Full-registry submissions (--keep-all-columns, KoBo xlsx)
+# ---------------------------------------------------------------------------
+class TestKeepAllColumns(unittest.TestCase):
+
+    KOBO = {
+        "_uuid": ["u1", "u2"],
+        "Name of school/institution": ["МТМУ\n", "Гимназия"],
+        "School number": ["1", ""],
+        "School type": ["Lyceum", "Gymnasium"],
+        "Education levels/Primary education (1-4)": ["1", "0"],
+        "_Geographic coordinates_latitude": ["38.5", "37.9"],
+        "_Geographic coordinates_longitude": ["68.8", "69.1"],
+        "__version__": ["v1", "v1"],
+    }
+
+    def _co_job(self):
+        return next(j for j in prep_infra.JOBS
+                    if j["source"] == "co" and j["layer"] == "schools")
+
+    def _prep_xlsx(self, cols):
+        with tempfile.TemporaryDirectory() as d:
+            pd.DataFrame(cols).to_excel(os.path.join(d, "co_schools.xlsx"),
+                                        index=False)
+            return prep_infra.prep_one(self._co_job(), d, keep_all=True)
+
+    def test_safe_col(self):
+        self.assertEqual(prep_infra._safe_col(
+            "Education levels/Primary education (1-4)"),
+            "education_levels_primary_education_1_4")
+        self.assertEqual(prep_infra._safe_col("_uuid"), "uuid")
+        self.assertEqual(prep_infra._safe_col("__version__"), "version")
+
+    def test_kobo_xlsx_maps_to_contract_and_keeps_everything(self):
+        out, labels = self._prep_xlsx(self.KOBO)
+        self.assertEqual(list(out.columns)[:4], prep_infra.SCHEMA)
+        self.assertEqual(list(out["facility_id"]), ["u1", "u2"])
+        self.assertEqual(list(out["name"]), ["МТМУ №1", "Гимназия"])
+        self.assertEqual(list(out["subtype"]), ["Lyceum", "Gymnasium"])
+        self.assertEqual(labels["education_levels_primary_education_1_4"],
+                         "Education levels/Primary education (1-4)")
+        self.assertIn("version", out.columns)
+        # lat/lon already live in the contract columns
+        self.assertNotIn("geographic_coordinates_latitude", out.columns)
+        self.assertFalse(out.apply(
+            lambda c: c.astype(str).str.contains("\n")).any().any())
+
+    def test_colliding_names_are_an_error(self):
+        cols = dict(self.KOBO, **{"School Type!": ["a", "b"]})
+        with self.assertRaises(ValueError):
+            self._prep_xlsx(cols)
+
+    def test_default_prep_still_drops_extra_columns(self):
+        with tempfile.TemporaryDirectory() as d:
+            pd.DataFrame(self.KOBO).to_excel(
+                os.path.join(d, "co_schools.xlsx"), index=False)
+            out = prep_infra.prep_one(self._co_job(), d)
+        self.assertEqual(list(out.columns),
+                         prep_infra.SCHEMA + ["subtype"])
+
+
+# ---------------------------------------------------------------------------
+# Restricted datasets — must never reach the public folder or public exports
+# ---------------------------------------------------------------------------
+class TestRestrictedData(unittest.TestCase):
+
+    def test_registry_routes_to_restricted_folder(self):
+        self.assertEqual(_common.gee_folder_for("tjk_co_schools"),
+                         _common.GEE_RESTRICTED_FOLDER)
+        self.assertEqual(_common.gee_folder_for("ken_giga_schools"),
+                         _common.GEE_FOLDER)
+
+    def test_registered_stems_are_uploadable(self):
+        for stem in _common.RESTRICTED_STEMS:
+            self.assertRegex(stem, upload_infra.STEM_RE)
+
+    def test_public_export_skips_restricted_stems(self):
+        try:
+            import export_schools_parquet as exp
+        except Exception as e:
+            self.skipTest(f"cannot import export_schools_parquet: {e}")
+        rows = pd.DataFrame({"facility_id": ["1"], "name": ["A"],
+                             "longitude": [70.0], "latitude": [38.0]})
+        with tempfile.TemporaryDirectory() as d:
+            for iso3 in ("tjk", "ken"):
+                os.makedirs(os.path.join(d, iso3, "out"))
+                rows.to_csv(os.path.join(d, iso3, "out",
+                                         f"{iso3}_co_schools.csv"), index=False)
+            old_root, old_adm0 = exp.DATA_ROOT, exp.adm0_countries
+            exp.DATA_ROOT = d
+            exp.adm0_countries = lambda: {"TJK": "Tajikistan", "KEN": "Kenya"}
+            try:
+                cols = {**exp.BASE_COLUMNS, **exp.TAIL_COLUMNS}
+                public, n, _ = exp.load_all("co", cols, restricted=False)
+                full, m, _ = exp.load_all("co", cols, restricted=True)
+            finally:
+                exp.DATA_ROOT, exp.adm0_countries = old_root, old_adm0
+        self.assertEqual(list(public["iso3"]), ["KEN"])
+        self.assertEqual(sorted(full["iso3"]), ["KEN", "TJK"])
+
+    def test_app_uses_the_same_folder_and_guards_it(self):
+        app_dir = os.path.join(_common.HERE, "..", "app")
+        sys.path.insert(0, app_dir)
+        try:
+            import core.gee as gee_core
+        except Exception as e:
+            self.skipTest(f"cannot import gee_core: {e}")
+        self.assertEqual(gee_core.INFRA_RESTRICTED_FOLDER,
+                         _common.GEE_RESTRICTED_FOLDER)
+        self.assertEqual(gee_core.INFRA_FOLDER, _common.GEE_FOLDER)
+        old = gee_core.RESTRICTED_DATA
+        try:
+            gee_core.RESTRICTED_DATA = False
+            with self.assertRaises(PermissionError):
+                gee_core.assert_infra_access(
+                    _common.GEE_RESTRICTED_FOLDER + "/tjk_co_schools")
+            gee_core.assert_infra_access(_common.GEE_FOLDER + "/ken_giga_schools")
+            gee_core.RESTRICTED_DATA = True
+            gee_core.assert_infra_access(
+                _common.GEE_RESTRICTED_FOLDER + "/tjk_co_schools")
+        finally:
+            gee_core.RESTRICTED_DATA = old
+
+
+# ---------------------------------------------------------------------------
 # .env handling
 # ---------------------------------------------------------------------------
 class TestEnvLoading(unittest.TestCase):

@@ -32,6 +32,7 @@ Usage:
 import argparse
 import json
 import os
+import re
 import sys
 
 import pandas as pd
@@ -106,12 +107,17 @@ JOBS = [
     # handled here is one less file to hand-correct.
     {
         "source": "co", "layer": LAYER_SCHOOLS, "file": "co_schools.csv",
-        "id":   ["facility_id", "id", "code", "school_id"],
-        "name": ["name", "facility_name", "school_name"],
-        "lon":  ["longitude", "lon", "long", "x"],
-        "lat":  ["latitude", "lat", "y"],
-        "extras": {"subtype": ["subtype", "type", "category"],
-                   "education_level": ["education_level", "level"]},
+        # Trailing aliases match KoBo's English-label xlsx export (TJK 2023).
+        "id":   ["facility_id", "id", "code", "school_id", "_uuid"],
+        "name": ["name", "facility_name", "school_name",
+                 "Name of school/institution"],
+        "name_suffix": ["School number"],
+        "lon":  ["longitude", "lon", "long", "x",
+                 "_Geographic coordinates_longitude"],
+        "lat":  ["latitude", "lat", "y", "_Geographic coordinates_latitude"],
+        "extras": {"subtype": ["subtype", "type", "category", "School type"],
+                   "education_level": ["education_level", "level",
+                                       "Education levels"]},
     },
     {
         "source": "co", "layer": LAYER_HEALTH, "file": "co_health.csv",
@@ -162,13 +168,32 @@ def _clean_text(series):
             .str.replace(r"\s+", " ", regex=True).str.strip())
 
 
-def prep_one(job, data_dir):
-    """Normalise one source file to the standard contract; None if absent."""
-    path = os.path.join(data_dir, job["file"])
-    if not os.path.exists(path):
-        return None
+def _safe_col(label):
+    """Source column label -> GEE/parquet-safe snake_case property name."""
+    return re.sub(r"[^0-9a-z]+", "_", str(label).lower()).strip("_")
 
-    df = pd.read_csv(path, encoding="utf-8-sig", low_memory=False)
+
+def _read_source(path, as_text=False):
+    """The job's CSV, or an .xlsx with the same stem (KoBo/Excel exports)."""
+    if os.path.exists(path):
+        if as_text:
+            return pd.read_csv(path, encoding="utf-8-sig", dtype=str)
+        return pd.read_csv(path, encoding="utf-8-sig", low_memory=False)
+    xlsx = os.path.splitext(path)[0] + ".xlsx"
+    if os.path.exists(xlsx):
+        return pd.read_excel(xlsx, dtype=str)
+    return None
+
+
+def prep_one(job, data_dir, keep_all=False):
+    """Normalise one source file to the standard contract; None if absent.
+
+    keep_all appends every other source column (snake_cased) after the
+    contract columns, and returns (df, {safe_name: original_label}).
+    """
+    df = _read_source(os.path.join(data_dir, job["file"]), as_text=keep_all)
+    if df is None:
+        return None
     if df.empty:
         print(f"    {job['file']}: empty — skipping")
         return None
@@ -185,6 +210,10 @@ def prep_one(job, data_dir):
                           else [str(i) for i in range(len(df))])
     name_col = _first(df, job["name"])
     out["name"] = _clean_text(df[name_col]) if name_col else ""
+    suffix_col = _first(df, job.get("name_suffix"))
+    if suffix_col:
+        num = _clean_text(df[suffix_col])
+        out["name"] = (out["name"] + num.where(num == "", " №" + num)).str.strip()
 
     out["longitude"] = pd.to_numeric(df[lon_col], errors="coerce")
     out["latitude"]  = pd.to_numeric(df[lat_col], errors="coerce")
@@ -196,6 +225,21 @@ def prep_one(job, data_dir):
             out[col] = _clean_text(df[src_col])
             extras.append(col)
 
+    labels = {}
+    if keep_all:
+        contract = set(out.columns)
+        for col in df.columns:
+            if col in (lon_col, lat_col):
+                continue
+            safe = _safe_col(col)
+            if safe in contract:
+                safe = "src_" + safe
+            if not safe or safe in labels:
+                raise ValueError(f"{job['file']}: column {col!r} -> {safe!r} "
+                                 "collides with another column")
+            out[safe] = _clean_text(df[col])
+            labels[safe] = str(col)
+
     bad = out["longitude"].isna() | out["latitude"].isna()
     if bad.any():
         print(f"    dropping {int(bad.sum())} rows without valid coordinates")
@@ -203,14 +247,25 @@ def prep_one(job, data_dir):
     if out.empty:
         return None
 
-    return out[SCHEMA + extras].reset_index(drop=True)
+    out = out[SCHEMA + extras + list(labels)].reset_index(drop=True)
+    return (out, labels) if keep_all else out
 
 
-def write_outputs(df, dest, stem):
-    """Write the GEE upload CSV and a GeoJSON for local inspection."""
+def write_outputs(df, dest, stem, labels=None):
+    """Write the GEE upload CSV and a GeoJSON for local inspection.
+
+    labels ({column: original source label}) goes to {stem}.columns.json, which
+    export_schools_parquet.py uses as the column descriptions.
+    """
     os.makedirs(dest, exist_ok=True)
     csv_path = os.path.join(dest, stem + ".csv")
     df.to_csv(csv_path, index=False, encoding="utf-8")
+    labels_path = os.path.join(dest, stem + ".columns.json")
+    if labels:
+        with open(labels_path, "w", encoding="utf-8") as fh:
+            json.dump(labels, fh, ensure_ascii=False, indent=1)
+    elif os.path.exists(labels_path):
+        os.remove(labels_path)
 
     gdf = gpd.GeoDataFrame(
         df.copy(),
@@ -220,7 +275,8 @@ def write_outputs(df, dest, stem):
     return csv_path
 
 
-def prep_country(iso3, sources=None, data_dir=None, out_root=None):
+def prep_country(iso3, sources=None, data_dir=None, out_root=None,
+                 keep_all=False):
     """Run every matching job for one country. Returns [(stem, rows, path)]."""
     data = raw_dir(iso3, data_dir)
     dest = out_dir(iso3, out_root)
@@ -232,11 +288,12 @@ def prep_country(iso3, sources=None, data_dir=None, out_root=None):
     for job in JOBS:
         if sources and job["source"] not in sources:
             continue
-        df = prep_one(job, data)
-        if df is None:
+        res = prep_one(job, data, keep_all=keep_all)
+        if res is None:
             continue
+        df, labels = res if keep_all else (res, None)
         stem = asset_stem(iso3, job["source"], job["layer"])
-        path = write_outputs(df, dest, stem)
+        path = write_outputs(df, dest, stem, labels)
         named = int((df["name"].str.strip() != "").sum())
         pct = named / len(df) * 100 if len(df) else 0
         print(f"    {stem:44s} {len(df):>7d} rows, {pct:5.1f}% named")
@@ -257,6 +314,10 @@ def main():
     ap.add_argument("--out", default=None,
                     help="output dir (default app/data/infra/{iso3}/out); "
                          "only valid with a single --iso3")
+    ap.add_argument("--keep-all-columns", action="store_true",
+                    help="keep every source column (snake_cased) after the "
+                         "contract columns, e.g. for a full country-office "
+                         "registry; default keeps only the contract + extras")
     args = ap.parse_args()
 
     iso3s = [c.lower() for c in args.iso3]
@@ -268,7 +329,7 @@ def main():
     for iso3 in iso3s:
         print(f"\n{iso3.upper()} — {country_name(iso3, countries)}")
         res = prep_country(iso3, sources=args.source, data_dir=args.data,
-                           out_root=args.out)
+                           out_root=args.out, keep_all=args.keep_all_columns)
         total += len(res)
         if not res:
             print("    nothing prepped")

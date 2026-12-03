@@ -150,7 +150,35 @@ has no `fetch_*.py` — the files arrive by email and are dropped straight into
 columns, the coordinate rules that catch most bad submissions, and what not to
 include). Column matching for these jobs is case-insensitive and accepts the
 usual `lon`/`long`/`x` and `lat`/`y` spellings, since offices export from QGIS,
-Excel, KoBo and ODK.
+Excel, KoBo and ODK. An `.xlsx` with the same stem (`co_schools.xlsx`) is read
+when no `.csv` is present, and KoBo's English-label export columns
+(`_uuid`, `_Geographic coordinates_latitude`, …) are recognised.
+
+### Restricted datasets (UNICEF staff only)
+
+Some submissions may not be shown publicly. The stem is listed in
+`_common.RESTRICTED_STEMS` (currently `tjk_co_schools`), and that registry
+alone decides where the data goes:
+
+- `upload_infra.py` sends it to `projects/unicef-ccri/assets/infrastructure_restricted/`
+  instead of `infrastructure/`. It refuses to run if the same stem already exists in the
+  other folder.
+- The app lists that folder only on instances started with
+  `GCHD_RESTRICTED_DATA=1`, and refuses any asset id under it otherwise.
+- `export_schools_parquet.py` skips restricted stems in the public
+  `giga`/`mwater` exports. `--source co` writes `co_schools_global.parquet`,
+  whose STAC item is marked `gchd:access: restricted`.
+
+To keep a full registry rather than the contract columns only, prep with
+`--keep-all-columns`. Every source column is then kept, snake-cased, and the
+original labels are written to `out/{stem}.columns.json`, which the parquet
+export uses as column descriptions:
+
+```bash
+python scripts/prep_infra.py --iso3 tjk --source co --keep-all-columns
+python scripts/upload_infra.py --iso3 tjk --source co
+python scripts/export_schools_parquet.py --source co
+```
 
 ---
 
