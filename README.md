@@ -140,6 +140,8 @@ callback requests, and a Compute holds its request for tens of seconds while
 GEE works; with sync workers each of those occupies a whole worker, so other
 requests queue behind them. Threads share the worker's memory, so this costs
 no extra RAM. `GCHD_TIMING=1` logs each callback request's server time.
+`GCHD_RESTRICTED_DATA=1` enables UNICEF-only infrastructure layers. Set it only
+on instances behind UNICEF authentication (see TECHNICAL_DOCUMENTATION §5).
 
 The production deployment uses a **Cloudflare Tunnel** to expose port `8502` at `gchd.pixel-aid.com` (aliased as `gchd.unicef.org`).
 
