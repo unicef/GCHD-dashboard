@@ -354,6 +354,23 @@ def get_country_bounds(country_ucode):
 
 INFRA_FOLDER = "projects/unicef-ccri/assets/infrastructure"
 
+# Restricted layers (UNICEF-only data, e.g. country-office registries not yet
+# public) are listed only on instances started with GCHD_RESTRICTED_DATA=1.
+INFRA_RESTRICTED_FOLDER = "projects/unicef-ccri/assets/infrastructure_restricted"
+RESTRICTED_DATA = os.environ.get("GCHD_RESTRICTED_DATA") == "1"
+
+
+def assert_infra_access(asset_id):
+    """Raise PermissionError for a restricted asset on a public instance.
+
+    Hiding the layer from discovery is not enough: asset ids can be typed into
+    the custom-asset box or forged in client-side stores, and every instance
+    shares the same service account.
+    """
+    if (not RESTRICTED_DATA and asset_id
+            and "/infrastructure_restricted/" in str(asset_id).lower()):
+        raise PermissionError("This asset is not available on this instance.")
+
 _INFRA_ASSET_RE = re.compile(
     r"^(?P<iso3>[a-z]{3})_(?P<source>[a-z0-9]+)_"
     r"(?P<layer>schools|health_facilities|water_points)$")
@@ -416,6 +433,19 @@ def _iso3_to_country_name():
     return names
 
 
+def _list_assets(folder):
+    assets, page_token = [], None
+    while True:
+        req = {"parent": folder}
+        if page_token:
+            req["pageToken"] = page_token
+        res = ee.data.listAssets(req)
+        assets.extend(res.get("assets", []))
+        page_token = res.get("nextPageToken")
+        if not page_token:
+            return assets
+
+
 @_ttl_cached(cache=TTLCache(maxsize=1, ttl=_DISCOVERY_TTL), lock=RLock())
 def discover_infra_assets():
     """{country name: {layer label: asset id}} built by listing the GEE folder.
@@ -430,20 +460,16 @@ def discover_infra_assets():
         print(f"[infra discovery] could not read adm0 country names: {e}")
         return {}
 
-    assets, page_token = [], None
     try:
-        while True:
-            req = {"parent": INFRA_FOLDER}
-            if page_token:
-                req["pageToken"] = page_token
-            res = ee.data.listAssets(req)
-            assets.extend(res.get("assets", []))
-            page_token = res.get("nextPageToken")
-            if not page_token:
-                break
+        assets = _list_assets(INFRA_FOLDER)
     except Exception as e:
         print(f"[infra discovery] could not list {INFRA_FOLDER}: {e}")
         return {}
+    if RESTRICTED_DATA:
+        try:
+            assets += _list_assets(INFRA_RESTRICTED_FOLDER)
+        except Exception as e:
+            print(f"[infra discovery] could not list {INFRA_RESTRICTED_FOLDER}: {e}")
 
     out, unknown = {}, []
     for asset in assets:
@@ -841,6 +867,7 @@ def compute_topic_overlap(feature_ucode, admin_level, topic_names):
 @lru_cache(maxsize=32)
 def get_asset_info(asset_id):
     """Return (feature_count, [property_names]) for a GEE FeatureCollection asset."""
+    assert_infra_access(asset_id)
     fc    = ee.FeatureCollection(asset_id)
     n     = fc.size().getInfo()
     props = fc.first().propertyNames().getInfo()
@@ -850,6 +877,7 @@ def get_asset_info(asset_id):
 @lru_cache(maxsize=32)
 def get_asset_bounds(asset_id):
     """Return [[minlat, minlon], [maxlat, maxlon]] for a GEE FeatureCollection asset."""
+    assert_infra_access(asset_id)
     fc     = ee.FeatureCollection(asset_id)
     coords = fc.geometry().bounds(1).coordinates().getInfo()[0]
     lons   = [c[0] for c in coords]
@@ -860,6 +888,7 @@ def get_asset_bounds(asset_id):
 @_ttl_cached(cache=_tile_cache(32), lock=_tile_lock)
 def get_custom_asset_tile_url(asset_id):
     """Return tile URL for a styled GEE FeatureCollection asset."""
+    assert_infra_access(asset_id)
     fc     = ee.FeatureCollection(asset_id)
     styled = fc.style(color="e67e22", width=2, fillColor="e67e2208")
     mid    = styled.getMapId({})
@@ -871,6 +900,7 @@ def compute_exposure_asset(asset_id, threshold_overrides=None):
     Returns list of property dicts (geometries stripped).
     `threshold_overrides`: optional {hazard_name: value} applied per hazard.
     """
+    assert_infra_access(asset_id)
     core        = build_core_images()
     childpop    = core["childpop"]
     childpop_m  = core["childpop_m"]
@@ -972,6 +1002,7 @@ def _adm2_child_pop(adm2_ucode):
 def get_infra_tile_url(asset_id, color, adm2_ucode=None):
     """Return tile URL for a styled infrastructure point FeatureCollection.
     When adm2_ucode is given, only facilities inside that district are shown."""
+    assert_infra_access(asset_id)
     fc = ee.FeatureCollection(asset_id)
     if adm2_ucode:
         fc = fc.filterBounds(_adm2_region(adm2_ucode))
@@ -1080,6 +1111,7 @@ def compute_facility_combined(asset_id, adm2_ucode, topics=None, threshold_overr
     Returns a merged dict (see keys below). Kept to a small number of sequential
     getInfo calls (never fan-out) to respect the GEE concurrency limit.
     """
+    assert_infra_access(asset_id)
     core        = build_core_images()
     childpop    = core["childpop"]
     pop_res     = core["pop_target_res"]
@@ -1180,6 +1212,7 @@ def compute_facility_site(asset_id, adm2_ucode, topics=None, threshold_overrides
     }
     Single reduceRegions + one server-side tally (concurrency-safe).
     """
+    assert_infra_access(asset_id)
     core         = build_core_images()
     raw_hazard   = core["raw_hazard"]
     target_scale = core["target_scale"]
@@ -1256,6 +1289,7 @@ INFRA_POP_VIS = POP_VIS
 def get_clipped_pop_tile_url(asset_id, adm2_ucode):
     """Child-population raster clipped to the adm2 district.
     Returns (tile_url, vis_dict) so the legend can reuse the exact stops."""
+    assert_infra_access(asset_id)
     core    = build_core_images()
     region  = _adm2_region(adm2_ucode)
     clipped = core["childpop"].clip(region).selfMask()
