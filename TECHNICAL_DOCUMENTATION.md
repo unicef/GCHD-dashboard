@@ -181,7 +181,6 @@ Inactive (kept in config, superseded by CAMS): Sentinel-5P NO₂ / SO₂ / CO / 
 - Cloudflare Zero Trust enforces email domain restrictions and manages sessions with a configurable seat-based policy (currently up to 50 seats on the free tier).
 - No credentials are handled by the application server itself — authentication is fully delegated to Cloudflare.
 - During UNICEF cloud migration, Cloudflare Zero Trust can be replaced with UNICEF Azure AD / SSO.
-- **Restricted data.** Infrastructure layers that are not cleared for public use (for example, country-office registries not yet published by Giga) live in `projects/unicef-ccri/assets/infrastructure_restricted/`. An instance lists and serves them only when it starts with `GCHD_RESTRICTED_DATA=1`. Set this only on instances behind UNICEF authentication. Without it, the folder is not listed, and any asset id under it is refused, including typed ones.
 
 ---
 
