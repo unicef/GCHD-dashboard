@@ -1284,10 +1284,10 @@ def _classify_years(tag):
     return out
 
 
-@_ttl_cached(cache=TTLCache(maxsize=1, ttl=600), lock=Lock())
+@_ttl_cached(cache=TTLCache(maxsize=1, ttl=86400), lock=Lock())
 def refresh_issues():
     """Add every complete issue in el_nino/ whose season has not ended, so a new
-    forecast needs no code change. Checked at most every 10 minutes."""
+    forecast needs no code change or restart. Checked at most once a day."""
     today = dt.date.today()
     now = (today.year, today.month)
     try:
