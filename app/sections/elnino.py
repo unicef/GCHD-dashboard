@@ -13,7 +13,7 @@ from core.elnino import (
     compound_available, compute_elnino_exposure, elnino_available, ElNinoError,
     enso_attributable, enso_state, forecast_area_share,
     get_elnino_exposed_tile, get_elnino_layer_tile, get_elnino_pop_tile,
-    get_elnino_preview_tile, hindcast_area_share, signal_anomalies,
+    get_elnino_preview_tile, hindcast_area_share, refresh_issues, signal_anomalies,
     signal_skill_share, skill_available, skill_t2m_available, t2m_available,
 )
 from core.gee import get_country_bounds, get_country_ucode, get_feature_bounds
@@ -606,7 +606,8 @@ def elnino_notes(period, signal):
     return p_note, tr(s.get("blurb", ""))
 
 
-# Ended months drop out without a restart: rebuilt whenever the tab opens.
+# Rebuilt whenever the tab opens: ended months drop out and new issues in
+# Earth Engine come in without a restart.
 @app.callback(
     Output("elnino-period", "options"),
     Output("elnino-period", "value"),
@@ -616,6 +617,7 @@ def elnino_notes(period, signal):
 def elnino_period_refresh(tab, current):
     if tab != "elnino":
         raise dash.exceptions.PreventUpdate
+    refresh_issues()
     opts = _elnino_period_options()
     keep = current in {o["value"] for o in opts}
     return opts, (no_update if keep else default_period())
