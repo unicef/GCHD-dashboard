@@ -53,9 +53,9 @@ ENSO_MASK_DIR = {"dry": -1, "wet": 1,
                  "hotdry": -1, "cooldry": -1,
                  "hotwet": 1, "coolwet": 1}
 
-# Published forecast issues (init YYYYMM), oldest first. Append the new tag each
-# month after running the scripts for it; see scripts/el_nino/CLAUDE.md.
-ISSUES   = ["202609", "202610", "202611"]
+# Published forecast issues (init YYYYMM), oldest first. Only a starting list:
+# elnino_core.refresh_issues adds every complete issue it finds in Earth Engine.
+ISSUES   = ["202609", "202610", "202611", "202612"]
 LEADS    = (2, 3, 4)          # lead 1 is the init month itself, always excluded
 HINDCAST = "1993-2016"
 HC_YEARS = list(range(int(HINDCAST[:4]), int(HINDCAST[-4:]) + 1))
@@ -150,6 +150,20 @@ def _build_periods():
 
 PERIODS = _build_periods()          # every period, shown or not
 PERIOD_MAP = {p["id"]: p for p in PERIODS}
+
+
+def set_issues(tags):
+    """Replace the issue list with `tags` (found in Earth Engine by
+    elnino_core.refresh_issues) and rebuild the periods.
+
+    Updated in place: other modules hold these objects via `from ... import`.
+    """
+    ISSUES[:] = sorted(set(tags))
+    PERIODS[:] = _build_periods()
+    fresh = {p["id"]: p for p in PERIODS}
+    PERIOD_MAP.update(fresh)
+    for k in set(PERIOD_MAP) - set(fresh):
+        PERIOD_MAP.pop(k, None)
 
 
 def _last_month(p):
@@ -476,8 +490,8 @@ ENSO_EVENT_MIN  = 0.5
 ENSO_STRONG_MIN = 1.5
 
 # Hindcast years by observed Niño 3.4 over each issue's season (OISST), for the
-# El Niño minus neutral composite. One entry per issue; generate with
-# scripts/el_nino/build_enso_mask.py --init <tag> --classify-years.
+# El Niño minus neutral composite. Issues missing here are classified by
+# elnino_core.refresh_issues, the same way as build_enso_mask.py --classify-years.
 ENSO_YEARS = {
     "202609": {  # OND
         "elnino": [1994, 1997, 2002, 2004, 2006, 2009, 2014, 2015],
@@ -494,6 +508,11 @@ ENSO_YEARS = {
         "lanina": [1995, 1996, 1998, 1999, 2000, 2005, 2007, 2008, 2010, 2011,
                    2012, 2013],
         "neutral": [1993, 2001, 2003, 2004, 2016],
+    },
+    "202612": {  # JFM
+        "elnino": [1994, 1997, 2002, 2009, 2014, 2015],
+        "lanina": [1995, 1998, 1999, 2000, 2005, 2007, 2008, 2010, 2011, 2013],
+        "neutral": [1993, 1996, 2001, 2003, 2004, 2006, 2012, 2016],
     },
 }
 
