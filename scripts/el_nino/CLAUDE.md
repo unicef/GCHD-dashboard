@@ -31,10 +31,11 @@ From the repo root, `PY = scripts/el_nino/.venv/Scripts/python`, once the new is
 No code change and no restart: the app picks the issue up by itself, see below.
 
 ## How the app finds issues
-`refresh_issues()` in `app/elnino_core.py` runs when the tab opens, at most every 10 minutes.
-It lists `el_nino/` and adds each `YYYYMM` folder whose season has not ended and that is
-complete: `terciles`, `terciles_t2m`, `compound`, `skill`, `skill_t2m` each hold all four
-periods, and the season's ENSO mask exists. An issue still uploading stays out. Years missing
+`refresh_issues()` in `app/elnino_core.py` runs when the tab opens, at most once a day, so
+a new issue shows up within 24 hours of its upload. It lists `el_nino/` and adds each
+`YYYYMM` folder whose season has not ended and that is complete: `terciles`,
+`terciles_t2m`, `compound`, `skill`, `skill_t2m` each hold all four periods, and the
+season's ENSO mask exists. An issue still uploading stays out. Years missing
 from `ENSO_YEARS` are classified from OISST Niño 3.4 with the same rule as
 `--classify-years`. `ISSUES` and `ENSO_YEARS` in the config are only the starting point.
 Ended months and seasons leave the period selector on their own.
