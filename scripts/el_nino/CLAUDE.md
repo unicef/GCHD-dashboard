@@ -23,16 +23,22 @@ From the repo root, `PY = scripts/el_nino/.venv/Scripts/python`, once the new is
    `PY scripts/el_nino/build_skill_mask.py --init 202611 --var prec --stage-obs --wait`
    `PY scripts/el_nino/build_skill_mask.py --init 202611 --var prec --wait`
    …and the same two with `--var t2m`.
-3. **ENSO mask and years** for the issue's season:
-   `PY scripts/el_nino/build_enso_mask.py --init 202611`
-   `PY scripts/el_nino/build_enso_mask.py --init 202611 --classify-years`
-   Paste the printed dict into `ENSO_YEARS` in `app/elnino_config.py`.
+3. **ENSO mask** for the issue's season: `PY scripts/el_nino/build_enso_mask.py --init 202611`
+   (`--classify-years` only prints the hindcast years; the app classifies them itself).
 4. **Confirm everything landed.** geeup's "Upload complete" means *submitted*, not ingested.
    List `el_nino/202611/*` and `el_nino/enso_mask/`, or look for FAILED tasks.
-5. **Go live**: append `"202611"` to `ISSUES` in `app/elnino_config.py` and restart the app.
 
-Nothing else needs touching. Ended months and seasons leave the period selector on their
-own. Keep an issue in `ISSUES` as long as its season should stay visible.
+No code change and no restart: the app picks the issue up by itself, see below.
+
+## How the app finds issues
+`refresh_issues()` in `app/core/elnino.py` runs when the tab opens, at most once a day, so
+a new issue shows up within 24 hours of its upload. It lists `el_nino/` and adds each
+`YYYYMM` folder whose season has not ended and that is complete: `terciles`,
+`terciles_t2m`, `compound`, `skill`, `skill_t2m` each hold all four periods, and the
+season's ENSO mask exists. An issue still uploading stays out. Years missing
+from `ENSO_YEARS` are classified from OISST Niño 3.4 with the same rule as
+`--classify-years`. `ISSUES` and `ENSO_YEARS` in the config are only the starting point.
+Ended months and seasons leave the period selector on their own.
 
 ## Data
 Copernicus CDS, dataset `seasonal-monthly-single-levels`: ECMWF SEAS5 (system 51),

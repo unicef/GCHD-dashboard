@@ -13,7 +13,8 @@
 # =============================================================================
 
 import datetime as dt
-from threading import RLock
+import logging
+from threading import Lock, RLock
 
 import ee
 from cachetools import TTLCache, cached as _ttl_cached
@@ -32,6 +33,7 @@ from config.elnino import (
     TERCILE_T2M_BANDS, COMPOUND_BANDS, is_compound,
     PROB_COMPOUND_DEFAULT, SENSITIVITY_COMPOUND,
     enso_mask_asset, ENSO_MASK_BAND, ENSO_MASK_DIR,
+    ELNINO_ROOT, LEADS, lead_month, issue_periods, set_issues,
 )
 from core.gee import _admin_region
 from core.forecast import _forecast_pop
@@ -1222,6 +1224,93 @@ def get_elnino_pop_tile(feature_ucode, admin_level):
 # Availability
 # ---------------------------------------------------------------------------
 
+_log = logging.getLogger(__name__)
+_ISSUE_COLLECTIONS = ("terciles", "terciles_t2m", "compound", "skill", "skill_t2m")
+
+
+def _list_assets(parent):
+    out, token = [], None
+    while True:
+        req = {"parent": parent}
+        if token:
+            req["pageToken"] = token
+        page = ee.data.listAssets(req)
+        out += page.get("assets", [])
+        token = page.get("nextPageToken")
+        if not token:
+            return out
+
+
+def _asset_names(parent):
+    return {a["name"].rsplit("/", 1)[-1] for a in _list_assets(parent)}
+
+
+def _issue_complete(tag):
+    """Every collection holds all its periods and the season's ENSO mask exists:
+    an issue still uploading must not reach the tab."""
+    n = len(issue_periods(tag))
+    have = _asset_names(f"{ELNINO_ROOT}/{tag}")
+    for c in _ISSUE_COLLECTIONS:
+        if c not in have or len(_list_assets(issue_collection(tag, c))) < n:
+            return False
+    try:
+        ee.data.getAsset(enso_mask_asset({"init": tag}))
+    except ee.EEException:
+        return False
+    return True
+
+
+def _classify_years(tag):
+    """Hindcast years by observed Niño 3.4 over the issue's season; same rule as
+    scripts/el_nino/build_enso_mask.py --classify-years."""
+    box = ee.Geometry.Rectangle(NINO34_BOX, None, False)
+
+    def month(y, m):
+        start = ee.Date.fromYMD(y, m, 1)
+        return (ee.ImageCollection(OISST_COLLECTION).select("anom")
+                .filterDate(start, start.advance(1, "month"))
+                .mean().multiply(OISST_SCALE)
+                .reduceRegion(ee.Reducer.mean(), box, 25000, bestEffort=True)
+                .get("anom"))
+
+    got = ee.Dictionary({str(y): ee.List([month(*lead_month(f"{y}{tag[4:]}", l))
+                                          for l in LEADS])
+                         for y in HC_YEARS}).getInfo()
+    out = {"elnino": [], "lanina": [], "neutral": []}
+    for y in HC_YEARS:
+        v = sum(got[str(y)]) / len(LEADS)
+        out["elnino" if v >= ENSO_EVENT_MIN else
+            "lanina" if v <= -ENSO_EVENT_MIN else "neutral"].append(y)
+    return out
+
+
+@_ttl_cached(cache=TTLCache(maxsize=1, ttl=86400), lock=Lock())
+def refresh_issues():
+    """Add every complete issue in el_nino/ whose season has not ended, so a new
+    forecast needs no code change or restart. Checked at most once a day."""
+    today = dt.date.today()
+    now = (today.year, today.month)
+    try:
+        found = []
+        for tag in sorted(_asset_names(ELNINO_ROOT)):
+            if (len(tag) != 6 or not tag.isdigit() or tag in ISSUES
+                    or tuple(lead_month(tag, LEADS[-1])) < now
+                    or not _issue_complete(tag)):
+                continue
+            if tag not in ENSO_YEARS:
+                try:
+                    ENSO_YEARS[tag] = _classify_years(tag)
+                except Exception as e:
+                    _log.warning("El Niño years for %s not classified: %s", tag, e)
+            found.append(tag)
+        if found:
+            set_issues(ISSUES + found)
+            _log.info("El Niño issues added from Earth Engine: %s", found)
+    except Exception as e:
+        _log.warning("El Niño issue discovery failed: %s", e)
+    return list(ISSUES)
+
+
 @_ttl_cached(cache=TTLCache(maxsize=1, ttl=600), lock=_lock)
 def elnino_available():
     """(bool, message) — whether the tab can run at all.
@@ -1231,6 +1320,7 @@ def elnino_available():
     created under a personal account by the upload script, so "not shared with
     the service account" is the expected first-run failure and is named as such.
     """
+    refresh_issues()
     missing = []
     for tag in ISSUES:
         coll = issue_collection(tag, "terciles")
